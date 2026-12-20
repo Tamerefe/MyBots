@@ -180,26 +180,29 @@ Uygulama `http://localhost:3000` adresinde çalışacaktır.
 
 **Teknoloji:** Python, Tkinter
 
-Tkinter ile geliştirilmiş masaüstü fal bakma uygulaması. Türkçe ve İngilizce dil desteği ile 48 farklı fal mesajı içerir.
+Tkinter ile geliştirilmiş masaüstü fal bakma uygulaması. Türkçe ve İngilizce dil desteği ile 46 farklı fal mesajı içerir.
 
 #### Özellikler:
 - Modern GUI tasarımı
 - Çok dilli destek (Türkçe/İngilizce)
-- 48 farklı fal mesajı
+- 46 farklı fal mesajı
 - Arka plan görseli
 - Sistem diline göre otomatik dil seçimi
 
 #### Kurulum
 
-```bash
-cd FortuNETeller
-pip install tkinter
-```
+Tkinter Python ile birlikte gelir, ayrıca kurulum gerekmez. (Linux'ta gerekirse: `sudo apt install python3-tk`)
 
 #### Çalıştırma
 
 ```bash
-python main.py
+python FortuNETeller/main.py
+```
+
+Program herhangi bir klasörden çalıştırılabilir. Dil, sistem diline göre otomatik seçilir; elle seçmek için:
+
+```bash
+python FortuNETeller/main.py --lang en   # veya --lang tr
 ```
 
 #### Dil Dosyaları
