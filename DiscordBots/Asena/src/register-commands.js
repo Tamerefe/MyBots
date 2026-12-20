@@ -12,7 +12,7 @@ const commands = [
   },
   {
     name: 'math',
-    description: 'Adds two numbers',
+    description: 'Adds, subtracts, multiplies or divides two numbers',
     options: [
       {
         name: 'first-number',
