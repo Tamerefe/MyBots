@@ -4,6 +4,8 @@
 // OLLAMA must be running on user's localhost:11434
 // For production: Configure OLLAMA_ORIGINS environment variable in OLLAMA
 
+import { EMOTION_INFO, getEmotionLabel, getIntensityLevel, normalizeForEmotion } from './emotionDetection';
+
 const OLLAMA_API_URL = process.env.NEXT_PUBLIC_OLLAMA_URL || 'http://localhost:11434';
 const OLLAMA_MODEL = process.env.NEXT_PUBLIC_OLLAMA_MODEL || 'qwen2.5:3b-instruct';
 
@@ -163,6 +165,96 @@ export async function preloadOllamaModel() {
   }
 }
 
+// Tone guidance per detected emotion (only used when detection is confident enough)
+const EMOTION_TONE = {
+  en: {
+    sadness: 'Be warm and gentle, show you understand.',
+    loneliness: 'Be warm and present, make them feel they are not alone.',
+    anger: 'Stay calm and understanding, do not argue or lecture.',
+    anxiety: 'Be reassuring and calm.',
+    stress: 'Be calm and supportive, keep it light and simple.',
+    frustration: 'Be patient and understanding.',
+    tired: 'Be soft and low-key.',
+    boredom: 'Be playful, bring up something fun or interesting.',
+    surprise: 'React with curiosity, ask what happened.',
+    joy: 'Share their good mood with some energy.',
+    love: 'Respond warmly and sweetly, but keep it natural.',
+    gratitude: 'Accept the thanks warmly.'
+  },
+  tr: {
+    sadness: 'Sıcak ve nazik ol, onu anladığını hissettir.',
+    loneliness: 'Sıcak ve yakın ol, yalnız olmadığını hissettir.',
+    anger: 'Sakin ve anlayışlı ol, tartışma ya da nasihat etme.',
+    anxiety: 'Sakin ve güven verici ol.',
+    stress: 'Sakin ve destekleyici ol, sade konuş.',
+    frustration: 'Sabırlı ve anlayışlı ol.',
+    tired: 'Yumuşak ve sakin konuş.',
+    boredom: 'Eğlenceli ol, ilginç ya da keyifli bir şey aç.',
+    surprise: 'Merakla karşılık ver, ne olduğunu sor.',
+    joy: 'Onun neşesine enerjiyle eşlik et.',
+    love: 'Sıcak ve tatlı karşılık ver, ama doğal kal.',
+    gratitude: 'Teşekkürü içtenlikle karşıla.'
+  }
+};
+
+// Turkish "da/de" follows vowel harmony: "öfke de", "yalnızlık da"
+function daDe(word) {
+  const vowels = word.toLocaleLowerCase('tr-TR').match(/[aıoueiöü]/g);
+  const last = vowels ? vowels[vowels.length - 1] : 'a';
+  return 'aıou'.includes(last) ? 'da' : 'de';
+}
+
+const EMOTION_TEXT = {
+  en: {
+    level: { low: 'slightly', medium: 'noticeably', high: 'strongly' },
+    mood: (level, label) => `The user seems ${level} in a state of ${label.toLowerCase()}.`,
+    mixed: (label) => `There is also some ${label.toLowerCase()} mixed in.`,
+    increasing: 'This feeling has been getting stronger.',
+    decreasing: 'This feeling is easing off.',
+    sustained: 'They have felt this way for several messages.',
+    careful: 'Take it seriously, no jokes about it.',
+    subtle: "Don't mention that you noticed this, just let it shape your tone."
+  },
+  tr: {
+    level: { low: 'hafif', medium: 'belirgin', high: 'yoğun' },
+    mood: (level, label) => `Kullanıcıda ${level} bir ${label.toLocaleLowerCase('tr-TR')} hissi var.`,
+    mixed: (label) => `Buna biraz ${label.toLocaleLowerCase('tr-TR')} ${daDe(label)} eşlik ediyor.`,
+    increasing: 'Bu his son mesajlarda artıyor.',
+    decreasing: 'Bu his yavaş yavaş azalıyor.',
+    sustained: 'Birkaç mesajdır böyle hissediyor.',
+    careful: 'Konuyu ciddiye al, şakaya vurma.',
+    subtle: 'Bunu fark ettiğini söyleme, sadece üslubuna yansıt.'
+  }
+};
+
+export function buildEmotionHint(emotionState, language = 'tr') {
+  if (!emotionState || emotionState.primary_emotion === 'neutral') return '';
+  if ((emotionState.confidence ?? 0) < 0.5 || (emotionState.intensity ?? 0) < 0.3) return '';
+
+  const lang = language === 'en' ? 'en' : 'tr';
+  const text = EMOTION_TEXT[lang];
+  const emotion = emotionState.primary_emotion;
+  const tone = EMOTION_TONE[lang][emotion];
+  if (!tone) return '';
+
+  const level = getIntensityLevel(emotionState.intensity);
+  const parts = [text.mood(text.level[level], getEmotionLabel(emotion, lang)), tone];
+
+  const secondary = emotionState.secondary_emotion;
+  if (secondary && secondary !== 'neutral' && secondary !== emotion) {
+    parts.push(text.mixed(getEmotionLabel(secondary, lang)));
+  }
+
+  if (emotionState.trend === 'increasing') parts.push(text.increasing);
+  else if (emotionState.trend === 'decreasing') parts.push(text.decreasing);
+  if ((emotionState.sustained_count || 0) >= 3) parts.push(text.sustained);
+
+  if (level === 'high' && EMOTION_INFO[emotion]?.valence === 'negative') parts.push(text.careful);
+
+  parts.push(text.subtle);
+  return parts.join(' ');
+}
+
 // Build conversation context for OLLAMA
 export function buildConversationContext(chatHistory, emotionState, conversationState, language = 'tr') {
   const context = [];
@@ -197,6 +289,12 @@ Kurallar:
     } else {
       systemPrompt += ` Kullanıcının adı ${conversationState.slots.name}.`;
     }
+  }
+
+  // Tell the model how the user seems to feel, so the reply adapts its tone
+  const emotionHint = buildEmotionHint(emotionState, language);
+  if (emotionHint) {
+    systemPrompt += `\n${emotionHint}`;
   }
 
   context.push({ role: 'system', content: systemPrompt });
@@ -314,60 +412,118 @@ export async function getOllamaResponse(userMessage, chatHistory, emotionState, 
     console.error('Error details:', error.message);
 
     // Fallback to simple response if OLLAMA is not available
-    return getFallbackResponse(userMessage, emotionState);
+    return getFallbackResponse(userMessage, emotionState, language);
   }
 }
 
-// Fallback response if OLLAMA is not available
-function getFallbackResponse(userMessage, emotionState) {
-  const lowerMessage = userMessage.toLowerCase().trim();
+// Fallback responses if OLLAMA is not available (language and character aware)
+const BOT_NAMES = { tr: 'Dilara', en: 'Sofia' };
 
-  // Greeting responses
-  if (lowerMessage.includes('merhaba') || lowerMessage.includes('selam') || lowerMessage.includes('hello') || lowerMessage === 'hey' || lowerMessage === 'hi') {
-    return 'Merhaba! Nasılsın? 😊';
+const FALLBACK_TEXT = {
+  tr: {
+    greeting: ['Selam! Nasılsın? 😊', 'Merhaba! Bugün nasıl geçiyor?'],
+    howAreYou: ['İyiyim, sağ ol! Sen nasılsın? 😊', 'Fena değilim! Sende ne var ne yok?'],
+    thanks: ['Rica ederim! 😊', 'Ne demek! 😊'],
+    bye: ['Görüşürüz! Kendine iyi bak 👋', 'Güle güle! Yine gel 👋'],
+    name: (name) => `Ben ${name}! Seninle sohbet etmek çok güzel 😊`,
+    help: ['Benimle istediğin her şey hakkında sohbet edebilirsin! 😊'],
+    emotions: {
+      sadness: ['Buna üzüldüm. İstersen anlat, dinliyorum.', 'Zor görünüyor. Buradayım, konuşabiliriz.'],
+      loneliness: ['Yalnız değilsin, ben buradayım. Konuşalım mı?', 'Buradayım. Ne istersen anlatabilirsin.'],
+      anger: ['Seni anlıyorum, gerçekten sinir bozucu olmalı. Ne oldu?', 'Haklısın, insanı kızdırır. Anlatmak ister misin?'],
+      frustration: ['Bıktırıcı bir durum gibi. Ne oldu?', 'Anlıyorum, insanı yoruyor böyle şeyler.'],
+      anxiety: ['Endişelenme, birlikte düşünürüz. Seni en çok ne kaygılandırıyor?', 'Anlıyorum. Derin bir nefes al, buradayım.'],
+      stress: ['Çok yüklenmişsin gibi. Biraz anlat, birlikte bakalım.', 'Stresli görünüyor. Kendine biraz zaman ayırmayı unutma.'],
+      tired: ['Yorulmuşsun gibi. Biraz dinlenmek iyi gelebilir.', 'Dinlenmeyi hak ediyorsun bence.'],
+      boredom: ['Sıkıldıysan bir şeyler konuşalım! Bugün ne yaptın?', 'Hadi bir oyun oynayalım: bana en sevdiğin filmi söyle!'],
+      surprise: ['Vay! Ne oldu, anlat bakalım?', 'Hadi ya! Detayları merak ettim.'],
+      joy: ['Buna çok sevindim! 😊', 'Harika! Neşen bana da geçti 😄'],
+      love: ['Çok tatlısın 😊', 'Bu çok güzel 💕'],
+      gratitude: ['Rica ederim! 😊', 'Ne demek, her zaman! 😊']
+    },
+    default: [
+      'Hmm, ilginç. Devam et, dinliyorum.',
+      'Anlıyorum. Ne düşünüyorsun bunun hakkında?',
+      'Vay be! Daha fazla anlat bakalım.',
+      'İlginç... söyle bakalım daha?',
+      'Anladım anladım. Peki sen ne yapıyorsun?',
+      'Hah, anlıyorum. Devam et!'
+    ]
+  },
+  en: {
+    greeting: ['Hey! How are you? 😊', "Hi! How's your day going?"],
+    howAreYou: ["I'm good, thanks! How about you? 😊", "Not bad! What's up with you?"],
+    thanks: ["You're welcome! 😊", 'Anytime! 😊'],
+    bye: ['See you! Take care 👋', 'Bye! Come back soon 👋'],
+    name: (name) => `I'm ${name}! Nice chatting with you 😊`,
+    help: ['We can chat about anything you like! 😊'],
+    emotions: {
+      sadness: ["I'm sorry to hear that. Want to talk about it?", "That sounds hard. I'm here if you want to talk."],
+      loneliness: ["You're not alone, I'm here. Want to talk?", "I'm here. Tell me anything you like."],
+      anger: ['I get it, that sounds really annoying. What happened?', "That would make anyone mad. Want to tell me about it?"],
+      frustration: ['That sounds frustrating. What happened?', 'I get it, things like that wear you out.'],
+      anxiety: ["Don't worry, we can think it through. What worries you most?", "I hear you. Take a deep breath, I'm here."],
+      stress: ["Sounds like you've got a lot on your plate. Tell me about it.", "That sounds stressful. Don't forget to take a break."],
+      tired: ['You sound tired. Some rest might help.', 'You deserve a break, honestly.'],
+      boredom: ["Bored? Let's talk! What did you do today?", "Let's play a game: tell me your favorite movie!"],
+      surprise: ['Whoa! What happened?', 'No way! Tell me more.'],
+      joy: ["That's great to hear! 😊", 'Awesome! Your good mood is contagious 😄'],
+      love: ["Aww, that's sweet 😊", "That's lovely 💕"],
+      gratitude: ["You're welcome! 😊", 'Anytime! 😊']
+    },
+    default: [
+      "Hmm, interesting. Go on, I'm listening.",
+      'I see. What do you think about it?',
+      'Wow! Tell me more.',
+      'Interesting... tell me more?',
+      'Got it. So what are you up to?',
+      'Hah, I see. Continue!'
+    ]
+  }
+};
+
+// Keywords are written in normalized form (lowercase, Turkish letters folded)
+const FALLBACK_KEYWORDS = {
+  name: ['adin', 'ismin', 'kimsin', 'your name', 'who are you'],
+  help: ['yardim', 'help', 'ne yapabilirsin', 'what can you do'],
+  thanks: ['tesekkur', 'sagol', 'sag ol', 'thanks', 'thank you'],
+  bye: ['gule gule', 'hosca kal', 'gorusuruz', 'bye', 'goodbye', 'see you'],
+  howAreYou: ['nasilsin', 'nasil gidiyor', 'naber', 'how are you', 'hows it going'],
+  greeting: ['merhaba', 'selam', 'hello', 'hey', 'hi', 'heyo']
+};
+
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+
+// Keywords must start a word. Longer ones may carry a suffix ("teşekkürler"),
+// short ones must be the whole word ("hi" should not match "hiç").
+function hasKeyword(text, keywords) {
+  return keywords.some((keyword) => {
+    const end = keyword.length > 3 ? '' : '(?:\\s|$)';
+    return new RegExp(`(?:^|\\s)${keyword}${end}`).test(text);
+  });
+}
+
+export function getFallbackResponse(userMessage, emotionState, language = 'tr') {
+  const lang = language === 'en' ? 'en' : 'tr';
+  const text = FALLBACK_TEXT[lang];
+  const message = normalizeForEmotion(userMessage);
+
+  if (hasKeyword(message, FALLBACK_KEYWORDS.name)) return text.name(BOT_NAMES[lang]);
+  if (hasKeyword(message, FALLBACK_KEYWORDS.help)) return pick(text.help);
+
+  // A clear feeling comes before small talk ("selam, çok üzgünüm" → empathy)
+  const emotion = emotionState?.primary_emotion;
+  if (emotion && emotion !== 'neutral' && text.emotions[emotion] &&
+      (emotionState.confidence ?? 0) >= 0.5 && (emotionState.intensity ?? 0) >= 0.3) {
+    return pick(text.emotions[emotion]);
   }
 
-  // How are you
-  if (lowerMessage.includes('nasılsın') || lowerMessage.includes('how are you') || lowerMessage.includes('nasıl gidiyor')) {
-    return 'Ben bir botum ama harika hissediyorum! Sen nasılsın? 😊';
-  }
+  if (hasKeyword(message, FALLBACK_KEYWORDS.thanks)) return pick(text.thanks);
+  if (hasKeyword(message, FALLBACK_KEYWORDS.bye)) return pick(text.bye);
+  if (hasKeyword(message, FALLBACK_KEYWORDS.howAreYou)) return pick(text.howAreYou);
+  if (hasKeyword(message, FALLBACK_KEYWORDS.greeting)) return pick(text.greeting);
 
-  // Thanks
-  if (lowerMessage.includes('teşekkür') || lowerMessage.includes('thanks') || lowerMessage.includes('sağol')) {
-    return 'Rica ederim! 😊';
-  }
-
-  // Goodbye
-  if (lowerMessage.includes('güle güle') || lowerMessage.includes('hoşça kal') || lowerMessage.includes('bye') || lowerMessage.includes('görüşürüz')) {
-    return 'Güle güle! İyi günler! 👋';
-  }
-
-  // Name
-  if (lowerMessage.includes('adın') || lowerMessage.includes('ismin') || lowerMessage.includes('kimsin')) {
-    return 'Ben Sofia! Seninle sohbet etmekten mutluluk duyuyorum! 😊';
-  }
-
-  // Help
-  if (lowerMessage.includes('yardım') || lowerMessage.includes('help') || lowerMessage.includes('ne yapabilirsin')) {
-    return language === 'en'
-      ? 'We can chat about anything! 😊'
-      : 'Benimle sohbet edebilirsin! 😊';
-  }
-
-  // Emotion-aware responses
-  if (emotionState && emotionState.valence === 'negative') {
-    if (emotionState.primary_emotion === 'sadness') {
-      return 'Anlıyorum. İstersen konuşabiliriz.';
-    } else if (emotionState.primary_emotion === 'anger') {
-      return 'Anlıyorum. Sakin sakin ilerleyelim.';
-    } else if (emotionState.primary_emotion === 'anxiety') {
-      return 'Anlıyorum. Endişelenme, buradayım.';
-    }
-    return 'Anlıyorum. Dinliyorum.';
-  }
-
-  // Default fallback
-  return 'Hmm, anlıyorum. Devam et. 😊';
+  return pick(text.default);
 }
 
 // Stream response from OLLAMA (for real-time typing effect)
@@ -447,7 +603,7 @@ export async function* streamOllamaResponse(userMessage, chatHistory, emotionSta
 
   } catch (error) {
     console.error('OLLAMA stream error:', error);
-    const fallback = getFallbackResponse(userMessage, emotionState);
+    const fallback = getFallbackResponse(userMessage, emotionState, language);
     yield fallback;
     return fallback;
   }
