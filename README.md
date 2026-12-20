@@ -85,15 +85,16 @@ Ilyada, eğlenceli özellikler ve interaktif komutlar sunan bir Discord botudur.
 
 ```bash
 cd DiscordBots/Ilyada
-pip install discord.py colorama
+pip install discord.py colorama python-dotenv
 ```
 
 #### Yapılandırma
 
-`bot.py` dosyasında bot token'ınızı güncelleyin:
-```python
-client.run("YOUR_DISCORD_BOT_TOKEN")
+`DiscordBots/Ilyada` klasöründe `.env` dosyası oluşturun (bu dosya `.gitignore`'da olduğu için depoya gönderilmez):
 ```
+TOKEN=your_discord_bot_token
+```
+`python-dotenv` kurmak istemezseniz `TOKEN` ortam değişkenini ayarlamanız da yeterli.
 
 #### Çalıştırma
 
@@ -273,7 +274,7 @@ Sesli giriş ile çalışan interaktif sohbet botu. Mikrofon üzerinden konuşma
 
 ```bash
 cd TextChatBot
-pip install speechrecognition keyboard colorama
+pip install speechrecognition pyaudio keyboard colorama
 ```
 
 ### Çalıştırma
@@ -285,8 +286,8 @@ python brain.py
 ### Kullanım
 
 1. Program başladığında "Press ENTER to start speaking..." mesajı görünecek
-2. ENTER tuşuna basın ve konuşmaya başlayın
-3. Konuşmanızı bitirdikten sonra SPACE tuşuna basın
+2. ENTER tuşuna basın; "Recording..." yazısı çıkınca konuşmaya başlayın
+3. Konuşmanızı bitirince SPACE tuşuna basın, kayıt o anda durur (en fazla 60 saniye)
 4. Bot yanıtınızı işleyip renkli bir yanıt verecektir
 
 ### Desteklenen Komutlar

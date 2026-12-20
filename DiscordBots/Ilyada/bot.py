@@ -1,4 +1,5 @@
-import discord, random, asyncio
+import discord, random, asyncio, os, sys
+from pathlib import Path
 from discord.ext import commands
 from colorama import Back, Fore, Style
 from falthing import FortuneList
@@ -42,17 +43,27 @@ async def on_ready():
     print(Fore.GREEN + "Activated •" + Fore.RESET + Style.RESET_ALL + Back.RESET)
 
 # 3. Sunucuya Özel Karşılama Mesajı (Server-Specific Welcome Message)
+WELCOME_CHANNEL = "i̇çhatlar-dişhatlar"
+
+def get_welcome_channel(guild):
+    # Bu isimde kanal yoksa sunucunun sistem kanalina yaz; o da yoksa None
+    return discord.utils.get(guild.text_channels, name=WELCOME_CHANNEL) or guild.system_channel
+
 @client.event
 async def on_member_join(member):
     guild = member.guild
-    channel = discord.utils.get(guild.text_channels, name="i̇çhatlar-dişhatlar")
+    channel = get_welcome_channel(guild)
+    if channel is None:
+        return
     await channel.send(f"Hoşgeldin {member.mention}! {guild.name} aramıza katıldı. Yeryüzünde ki Cennete Hoşgeldin Burası Kurtarılmış Bölge!. Şu anda sunucumuz {len(guild.members)} kişi!")
 
 @client.event
 async def on_member_remove(member):
     mbmr = str(member)
     mbmr = mbmr.split("#")
-    channel = discord.utils.get(member.guild.text_channels, name="i̇çhatlar-dişhatlar")
+    channel = get_welcome_channel(member.guild)
+    if channel is None:
+        return
     await channel.send(f"{mbmr[0]} aramızdan ayrıldı. Umarım başına bir şey gelmez!")
 
 # 4. Sesli Komutlar (Voice Commands)
@@ -102,14 +113,18 @@ async def bilgi(ctx, member: discord.Member = None):
         "invisible": "Görünmez"
     }
 
-    stat = statdct[str(member.status)]
+    stat = statdct.get(str(member.status), str(member.status))
     embed.add_field(name="Durumu", value=stat)
     roles = [role for role in member.roles]
     rlsts = []
     for a in range(1, len(roles)):
         rlsts.append(roles[a].mention)
     rlsts.reverse()
-    embed.add_field(name=f"Kıdemleri ({len(roles) - 1})", value=" ".join(rlsts))
+    # Discord bos alan degerini reddeder, alan degeri de en fazla 1024 karakter olabilir
+    rolestext = " ".join(rlsts) if rlsts else "Yok"
+    if len(rolestext) > 1024:
+        rolestext = rolestext[:1024].rsplit(" ", 1)[0] + " …"
+    embed.add_field(name=f"Kıdemleri ({len(roles) - 1})", value=rolestext)
     await ctx.send(embed=embed)
 
 @client.command()
@@ -141,6 +156,8 @@ async def tamer(ctx):
     await ctx.send("Sahibim")
 
 # 7. Oyun Komutu (Game Command)
+RPS_ALIASES = {"tas": "taş", "kagit": "kağıt", "makas": "makas"}
+
 @client.command()
 async def oyun(ctx):
     await ctx.send("Tabii ki seninle oyun oynamak isterim, ne oynamak istersin benimle?")
@@ -160,11 +177,19 @@ async def oyun(ctx):
             while True:
                 rps = random.randint(1, 3)
                 rpsgvm = await client.wait_for("message", timeout=30.0, check=check)
-                rpsgvmhnd = rpsgvm.content.lower()
+                rpsgvmhnd = rpsgvm.content.strip().lower()
 
                 if rpsgvmhnd == "korktum":
                     await ctx.send("Ama daha başlamamıştık bile :pensive:")
                     break
+
+                # Buyuk harf ve Turkce karaktersiz yazimlari da kabul et (KAĞIT, tas, kagit)
+                rpsgvmhnd = RPS_ALIASES.get(rpsgvmhnd.replace("ı", "i").replace("ş", "s").replace("ğ", "g"))
+
+                # Gecersiz secim kayip sayilmasin
+                if rpsgvmhnd is None:
+                    await ctx.send("Taş, kağıt ya da makas yazmalısın :thinking:")
+                    continue
 
                 if rps == 1:
                     myhand = "Taş"
@@ -176,7 +201,7 @@ async def oyun(ctx):
                 if (rpsgvmhnd == "kağıt" and myhand == "Taş") or (rpsgvmhnd == "makas" and myhand == "Kağıt") or (rpsgvmhnd == "taş" and myhand == "Makas"):
                     await ctx.send(f"Ben {myhand} seçmiştim. Kazandın!")
                     break
-                elif rpsgvmhnd == myhand:
+                elif rpsgvmhnd == myhand.lower():
                     await ctx.send(f"Ben {myhand} seçmiştim. Berabere!")
                 else:
                     await ctx.send(f"Ben {myhand} seçmiştim. Kaybettin!")
@@ -241,4 +266,16 @@ async def kumar(ctx):
     await ctx.send("Oynamanı önermiyorum özellikle yaşın 18'den küçükse :bangbang: ama benim kadar tatlı bir botun kurpiyer olması seni sevindirir değil mi? :slot_machine:")
     await ctx.send("Gerçek parayla oynamıyoruz, tamam mı? Kaybedersen bana kızma :point_right::point_left:.\nBJ) 21\nPO) Poker")
 
-client.run("YOUR_DISCORD_BOT_TOKEN")
+# Token koda yazilmaz: TOKEN ortam degiskeninden ya da bot.py'nin yanindaki
+# .env dosyasindan okunur (.env .gitignore'da, depoya girmez).
+try:
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).resolve().parent / ".env")
+except ImportError:
+    pass  # python-dotenv kurulu degilse sadece ortam degiskenine bakilir
+
+TOKEN = os.getenv("TOKEN")
+if not TOKEN:
+    sys.exit("TOKEN bulunamadi. DiscordBots/Ilyada/.env dosyasina TOKEN=bot_tokeniniz satirini ekleyin.")
+
+client.run(TOKEN)

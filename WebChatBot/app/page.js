@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from 'react';
+import Image from 'next/image';
 import { intentsData } from './data/intents';
 import {
   detectEmotionFromMessage,
@@ -194,6 +195,11 @@ const App = () => {
     };
   }, []);
 
+  // Keep <html lang> in sync with the chat language (screen readers, spell check, hyphenation)
+  useEffect(() => {
+    document.documentElement.lang = language;
+  }, [language]);
+
   // Preload OLLAMA model on app start (warmup)
   useEffect(() => {
     preloadOllamaModel().catch(() => {
@@ -247,7 +253,7 @@ const App = () => {
     }
 
     // Extract slots from message
-    const slots = extractSlots(userMessage);
+    const slots = extractSlots(userMessage, currentLanguage);
 
     // Update conversation state with new slots
     setConversationState(prev => ({
@@ -402,7 +408,7 @@ const App = () => {
             <div className="menubackground2">
               <div className="panel-speaker"></div>
               <div className="chat-header">
-                <img src="xs.png" style={{ borderRadius: '50%', width: '2.25rem', height: '2.25rem' }} alt="User" />
+                <Image src="/xs.png" width={36} height={36} style={{ borderRadius: '50%', width: '2.25rem', height: '2.25rem' }} alt={language === 'en' ? 'Sofia' : 'Dilara'} priority />
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', flex: 1 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                     <span className='text-lg'>{language === 'en' ? 'Sofia' : 'Dilara'}</span>

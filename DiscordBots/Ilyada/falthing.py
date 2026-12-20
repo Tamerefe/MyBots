@@ -45,11 +45,6 @@ FortuneList = [
     "Sevdiğiniz sizi büyük bir aşk duygusu ile seviyor sadece söylemekten çekiniyor bir şansını denemeye ne dersin?",
     "Dostlarınızla zıtlaşmaktan vazgeçmeniz sizin menfaatiniz içindir.",
     "Bir gün bir kadınla tanışacaksın ve o kadın senin hayatını tamamen kökünden değiştirecek",
-    "",
-    "",
-    "",
-    "",
-    "",
 ]
 
 # Birine gerçekten aşıksan koltuk yatak farketmezsizin onun yanındaymış gibi uyuyabiliyorsun

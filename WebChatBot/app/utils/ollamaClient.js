@@ -4,7 +4,8 @@
 // OLLAMA must be running on user's localhost:11434
 // For production: Configure OLLAMA_ORIGINS environment variable in OLLAMA
 
-import { EMOTION_INFO, getEmotionLabel, getIntensityLevel, normalizeForEmotion } from './emotionDetection';
+import { EMOTION_INFO, getEmotionLabel, getIntensityLevel, normalizeForEmotion, detectEmotionFromMessage } from './emotionDetection';
+import { intentsData } from '../data/intents';
 
 const OLLAMA_API_URL = process.env.NEXT_PUBLIC_OLLAMA_URL || 'http://localhost:11434';
 const OLLAMA_MODEL = process.env.NEXT_PUBLIC_OLLAMA_MODEL || 'qwen2.5:3b-instruct';
@@ -54,25 +55,94 @@ function cleanLanguage(text) {
     .trim();
 }
 
+// ---------------------------------------------------------------------------
+// Slot extraction (user's name)
+// ---------------------------------------------------------------------------
+
+// A name: letters only (Unicode, so Ayşe / Çağrı / Ömer work), optional ' or -
+const NAME = String.raw`(\p{L}[\p{L}'’-]{1,29})`;
+// Keyword must start a word ("adım" inside "sadım" must not match)
+const WB = String.raw`(?<![\p{L}\p{N}])`;
+
+// Reliable phrasings: whatever follows is taken as the name
+const STRONG_NAME_PATTERNS = [
+  new RegExp(`${WB}benim\\s+ad[ıi]m\\s+${NAME}`, 'iu'),          // Benim adım Ayşe
+  new RegExp(`(?:^|[.!?,]\\s*)ad[ıi]m\\s+${NAME}`, 'iu'),        // Adım Ali (cümle başında)
+  new RegExp(`${WB}[iİ]sm[ıi]m\\s+${NAME}`, 'iu'),                // İsmim Can (JS "i" bayragi İ harfini i saymaz)
+  new RegExp(`${WB}bana\\s+${NAME}\\s+(?:de|diyebilirsin|diye\\s+seslen)`, 'iu'), // Bana Ece de
+  new RegExp(`${WB}my\\s+name(?:\\s+is|['’]s)\\s+${NAME}`, 'iu'), // My name is John
+  new RegExp(`${WB}call\\s+me\\s+${NAME}`, 'iu'),                // Call me John
+];
+
+// Ambiguous phrasings: "ben yorgunum" / "I'm tired" are not introductions,
+// so the word after them is checked before it is taken as a name
+const WEAK_NAME_PATTERNS = [
+  new RegExp(`${WB}ben\\s+${NAME}`, 'iu'),                       // Ben Ali
+  new RegExp(`${WB}i(?:['’]m|\\s+am)\\s+${NAME}`, 'iu'),          // I'm John
+];
+
+// Common words that follow "ben" / "I'm" without being a name
+const NOT_A_NAME = new Set([
+  // Turkish
+  'de', 'da', 'ki', 'mi', 'mı', 'mu', 'mü', 'bu', 'şu', 'o', 'bir', 'çok', 'pek', 'hiç', 'hep', 'en',
+  'daha', 'artık', 'sadece', 'zaten', 'yine', 'hala', 'hâlâ', 'gerçekten', 'biraz', 'bile',
+  'iyi', 'kötü', 'ne', 'neden', 'niye', 'nasıl', 'nerede', 'şimdi', 'bugün', 'yarın', 'dün',
+  'burada', 'orada', 'evde', 'işte', 'okulda', 'seni', 'sana', 'senin', 'onu', 'ona', 'bunu',
+  'buna', 'bunları', 'herkes', 'hiçbir', 'kendimi', 'kendim', 'aslında', 'galiba', 'sanırım',
+  'öyle', 'böyle', 'tamam', 'evet', 'hayır', 'bence', 'sence',
+  // English
+  'a', 'an', 'the', 'so', 'very', 'really', 'not', 'just', 'also', 'still', 'here', 'there',
+  'back', 'fine', 'ok', 'okay', 'good', 'great', 'bad', 'sad', 'happy', 'tired', 'sorry', 'glad',
+  'sure', 'from', 'in', 'at', 'on', 'with', 'about', 'going', 'feeling', 'trying', 'doing',
+  'gonna', 'kinda', 'pretty', 'too', 'always', 'never', 'alone', 'lonely', 'bored', 'angry',
+  'scared', 'afraid', 'worried', 'excited', 'stressed', 'busy', 'done', 'home', 'new', 'only',
+]);
+
+// Turkish personal endings ("yorgun-um", "mutlu-yum", "iyi-yim", "üzgün-üz") and
+// English -ing/-ed/-ly words: typical for "ben X" / "I'm X" sentences that are not names
+const VERB_OR_STATE = /(?:y?[ıiuü]m|[ıiuü]z|ing|ed|ly)$/iu;
+
+function isPlausibleName(word, message) {
+  const lower = word.toLocaleLowerCase('tr-TR');
+  if (NOT_A_NAME.has(lower)) return false;
+
+  // A word that carries an emotion ("üzgünüm", "Mutlu", "sad") is a feeling, not a name
+  const emotion = detectEmotionFromMessage(word, intentsData.emotionModel);
+  if (emotion.primary_emotion !== 'neutral') return false;
+
+  // Capitalized in the original message ("ben Ali", "I'm John"): trust it
+  const isCapitalized = word[0] !== word[0].toLocaleLowerCase('tr-TR');
+  if (isCapitalized) return true;
+
+  // Lowercase: only in a short introduction ("ben ali", "merhaba ben ece"),
+  // and not when the word looks like a verb/state ("ben yorgunum")
+  const wordCount = message.trim().split(/\s+/).length;
+  return wordCount <= 4 && !VERB_OR_STATE.test(lower);
+}
+
+function formatName(word, language) {
+  const locale = language === 'en' ? 'en-US' : 'tr-TR'; // tr: "ilknur" -> "İlknur"
+  return word.charAt(0).toLocaleUpperCase(locale) + word.slice(1).toLocaleLowerCase(locale);
+}
+
 // Extract slots (name, etc.) from user message
-export function extractSlots(message) {
+export function extractSlots(message, language = 'tr') {
   const slots = {};
+  const text = message || '';
 
-  // Extract name (e.g., "Ben Ali", "Benim adım Can", "I'm John")
-  const namePatterns = [
-    /ben\s+(\w+)/i,           // "Ben Ali"
-    /benim adım\s+(\w+)/i,    // "Benim adım Ali"
-    /adım\s+(\w+)/i,          // "Adım Ali"
-    /i'm\s+(\w+)/i,           // "I'm John"
-    /my name is\s+(\w+)/i,    // "My name is John"
-    /call me\s+(\w+)/i        // "Call me John"
-  ];
+  for (const pattern of STRONG_NAME_PATTERNS) {
+    const match = text.match(pattern);
+    if (match) {
+      slots.name = formatName(match[1], language);
+      return slots;
+    }
+  }
 
-  for (const pattern of namePatterns) {
-    const match = message.match(pattern);
-    if (match && match[1]) {
-      slots.name = match[1].charAt(0).toUpperCase() + match[1].slice(1).toLowerCase();
-      break;
+  for (const pattern of WEAK_NAME_PATTERNS) {
+    const match = text.match(pattern);
+    if (match && isPlausibleName(match[1], text)) {
+      slots.name = formatName(match[1], language);
+      return slots;
     }
   }
 
@@ -103,7 +173,8 @@ function postProcessReply(text, language = 'tr') {
   }
 
   // Remove role confusion
-  t = t.replace(/^(Sen |Kullanıcı:|User:|Assistant:)/gm, '').trim();
+  // (only role labels such as "Sen:" - a sentence like "Sen çok güçlüsün" must stay intact)
+  t = t.replace(/^\s*(Sen|Kullanıcı|Asistan|User|Assistant)\s*:\s*/gmi, '').trim();
 
   // Remove multiple spaces
   t = t.replace(/\s+/g, ' ').trim();

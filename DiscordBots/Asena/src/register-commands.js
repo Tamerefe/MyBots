@@ -1,6 +1,12 @@
 require('dotenv').config();
 const { REST, Routes, ApplicationCommandOptionType } = require('discord.js');
 
+const missing = ['TOKEN', 'CLIENT_ID', 'GUILD_ID'].filter((key) => !process.env[key]);
+if (missing.length > 0) {
+  console.error(`.env dosyasinda eksik deger var: ${missing.join(', ')}`);
+  process.exit(1);
+}
+
 const commands = [
   {
     name: 'hey',
