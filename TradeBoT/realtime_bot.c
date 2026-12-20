@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
+#include <ctype.h>
 #include <windows.h>
 #include <math.h>
 
@@ -13,6 +13,57 @@
 #define WARMUP_PERIOD 50   // Ilk 50 bar dusuk guven (warm-up period)
 #define BALANCE 10000.0    // Baslangic bakiyesi
 #define RISK_PERCENT 0.01  // Hesabin %1'i risk
+#define MAX_POSITION_PERCENT 1.0 // Pozisyon degeri en fazla bakiyenin %100'u (kaldiracsiz)
+
+// Stop mesafesi: ATR_STOP_MULTIPLIER * ATR, ama en az fiyatin MIN_STOP_PERCENT'i.
+// 10 dakikalik veride 2*ATR genelde fiyatin %0.25-0.75'i kadar kaliyor; bu kadar
+// dar stop'ta %1 risk icin bakiyenin ustunde pozisyon gerekiyordu. Kaldiracsiz
+// %1 risk icin stop en az RISK_PERCENT / MAX_POSITION_PERCENT (= %1) olmali.
+#define ATR_STOP_MULTIPLIER 2.0
+#define MIN_STOP_PERCENT 1.0
+
+// Volatilite esikleri GUNLUK volatiliteye gore (yuzde). Veri 10 dakikalik
+// bar'lardan olustugu icin bar volatilitesi sqrt(gunluk bar sayisi) ile
+// gunluge cevrilip bu esiklerle karsilastirilir.
+#define DAILY_HIGH_VOLATILITY 3.0
+#define DAILY_LOW_VOLATILITY 1.0
+#define DEFAULT_BARS_PER_DAY 39 // 6.5 saatlik seans / 10 dk (CSV'den okunamazsa)
+#define MAX_INPUT_ATTEMPTS 3
+
+// Bir islem gunundeki bar sayisi; main() icinde CSV'deki zaman damgalarindan hesaplanir
+static int g_barsPerDay = DEFAULT_BARS_PER_DAY;
+
+// Bar (10 dk) volatilitesini gunluk volatiliteye cevirir: sigma_gun = sigma_bar * sqrt(N)
+float toDailyVolatility(float barVolatility)
+{
+    return barVolatility * sqrtf((float)g_barsPerDay);
+}
+
+// Guvenli kopyalama: hedef boyutunu asmaz, her zaman '\0' ile biter.
+// Metin kesildiyse 1 dondurur.
+int copyField(char *dest, size_t destSize, const char *src)
+{
+    size_t len = strlen(src);
+    if (len >= destSize)
+    {
+        memcpy(dest, src, destSize - 1);
+        dest[destSize - 1] = '\0';
+        return 1;
+    }
+    memcpy(dest, src, len + 1);
+    return 0;
+}
+
+// Bastaki/sondaki bosluk ve satir sonu karakterlerini temizler
+char *trim(char *s)
+{
+    while (isspace((unsigned char)*s))
+        s++;
+    size_t len = strlen(s);
+    while (len > 0 && isspace((unsigned char)s[len - 1]))
+        s[--len] = '\0';
+    return s;
+}
 
 typedef struct
 {
@@ -223,13 +274,37 @@ float calculateSignalScore(float prices[], int count, float *ema12, float *ema26
     else if (priceToEMA12 < -1.0)
         score -= 0.5;
 
-    // 5. Volatilite cezasi
-    if (*volatility > 3.0)      // Yuksek volatilite
-        score *= 0.7;           // Skoru azalt
-    else if (*volatility < 1.0) // Dusuk volatilite
-        score *= 1.1;           // Skoru artir
+    // 5. Volatilite cezasi (bar volatilitesi gunluge cevrilerek karsilastirilir)
+    float dailyVolatility = toDailyVolatility(*volatility);
+    if (dailyVolatility > DAILY_HIGH_VOLATILITY)     // Yuksek volatilite
+        score *= 0.7;                                // Skoru azalt
+    else if (dailyVolatility < DAILY_LOW_VOLATILITY) // Dusuk volatilite
+        score *= 1.1;                                // Skoru artir
 
     return score;
+}
+
+// Pozisyon buyuklugu (hisse adedi)
+// 1. Risk bazli: stop olursa kayip bakiyenin RISK_PERCENT'i kadar olsun
+// 2. Bakiye siniri: pozisyon degeri BALANCE * MAX_POSITION_PERCENT'i gecmesin
+//    (dar stop'larda risk bazli hesap bakiyenin kat kat ustune cikabiliyordu)
+float calculatePositionSize(float entryPrice, float riskPerShare)
+{
+    if (riskPerShare <= 0 || entryPrice <= 0)
+        return 0;
+
+    float riskBasedSize = (BALANCE * RISK_PERCENT) / riskPerShare;
+    float maxAffordableSize = (BALANCE * MAX_POSITION_PERCENT) / entryPrice;
+
+    return riskBasedSize < maxAffordableSize ? riskBasedSize : maxAffordableSize;
+}
+
+// Giris fiyati ile stop arasindaki mesafe (fiyat birimi)
+float calculateStopDistance(float entryPrice, float atr)
+{
+    float atrDistance = ATR_STOP_MULTIPLIER * atr;
+    float minDistance = entryPrice * MIN_STOP_PERCENT / 100.0f;
+    return atrDistance > minDistance ? atrDistance : minDistance;
 }
 
 // Risk yonetimi - Stop Loss & Take Profit
@@ -238,8 +313,8 @@ void calculateRiskManagement(float entryPrice, float atr, float *stopLoss, float
 {
     if (direction == 1) // LONG
     {
-        // Stop Loss: entry - 2*ATR
-        *stopLoss = entryPrice - (2.0 * atr);
+        // Stop Loss: entry - max(2*ATR, fiyatin %1'i)
+        *stopLoss = entryPrice - calculateStopDistance(entryPrice, atr);
         if (*stopLoss < 0)
             *stopLoss = entryPrice * 0.95; // En az %5 stop
 
@@ -247,21 +322,13 @@ void calculateRiskManagement(float entryPrice, float atr, float *stopLoss, float
         float risk = entryPrice - *stopLoss;
         *takeProfit = entryPrice + (risk * riskRewardRatio);
 
-        // Position size hesaplama
-        if (risk > 0)
-        {
-            float riskAmount = BALANCE * RISK_PERCENT;
-            *positionSize = riskAmount / risk;
-        }
-        else
-        {
-            *positionSize = 0;
-        }
+        // Position size hesaplama (risk bazli, bakiye ile sinirli)
+        *positionSize = calculatePositionSize(entryPrice, risk);
     }
     else // SHORT
     {
-        // Stop Loss: entry + 2*ATR (yukarida)
-        *stopLoss = entryPrice + (2.0 * atr);
+        // Stop Loss: entry + max(2*ATR, fiyatin %1'i) (yukarida)
+        *stopLoss = entryPrice + calculateStopDistance(entryPrice, atr);
 
         // Take Profit: entry - (riskRewardRatio * risk)
         float risk = *stopLoss - entryPrice;
@@ -272,16 +339,8 @@ void calculateRiskManagement(float entryPrice, float atr, float *stopLoss, float
         if (*takeProfit > minTP)
             *takeProfit = minTP;
 
-        // Position size hesaplama
-        if (risk > 0)
-        {
-            float riskAmount = BALANCE * RISK_PERCENT;
-            *positionSize = riskAmount / risk;
-        }
-        else
-        {
-            *positionSize = 0;
-        }
+        // Position size hesaplama (risk bazli, bakiye ile sinirli)
+        *positionSize = calculatePositionSize(entryPrice, risk);
     }
 }
 
@@ -391,6 +450,47 @@ void giveTradeAdvice(float prices[], int count, char *advice, float *expectedPro
     }
 }
 
+// Kullanicidan 1..max arasi bir sayi okur. Satiri butun olarak okuyup
+// dogrular (harf, bos giris, aralik disi), birkac kez tekrar sorar.
+// Gecerli secim yapilamazsa ya da giris biterse -1 dondurur.
+int readTickerChoice(int max)
+{
+    char input[64];
+
+    for (int attempt = 1; attempt <= MAX_INPUT_ATTEMPTS; attempt++)
+    {
+        setColor(14); // Sari
+        printf("\nAnaliz etmek istediginiz hisseyi secin (1-%d): ", max);
+        setColor(7);
+
+        if (!fgets(input, sizeof(input), stdin))
+            return -1; // Giris kapandi (EOF)
+
+        // Satir buffer'a sigmadiysa kalanini at
+        if (!strchr(input, '\n'))
+        {
+            int c;
+            while ((c = getchar()) != '\n' && c != EOF)
+                ;
+        }
+
+        char *text = trim(input);
+        char *end;
+        long value = strtol(text, &end, 10);
+
+        if (*text != '\0' && *end == '\0' && value >= 1 && value <= max)
+            return (int)value;
+
+        setColor(12);
+        printf("Gecersiz secim! Lutfen 1 ile %d arasinda bir sayi girin.", max);
+        if (attempt < MAX_INPUT_ATTEMPTS)
+            printf(" (%d hak kaldi)", MAX_INPUT_ATTEMPTS - attempt);
+        printf("\n");
+        setColor(7);
+    }
+    return -1;
+}
+
 int main()
 {
     FILE *file;
@@ -431,14 +531,10 @@ int main()
 
     while (token != NULL && tickerCount < MAX_TICKERS)
     {
-        // Satir sonu karakterlerini temizle
-        int len = strlen(token);
-        while (len > 0 && (token[len - 1] == '\n' || token[len - 1] == '\r'))
-        {
-            token[len - 1] = '\0';
-            len--;
-        }
-        strcpy(tickers[tickerCount].name, token);
+        // Bosluk ve satir sonu karakterlerini temizle, guvenli kopyala
+        token = trim(token);
+        if (copyField(tickers[tickerCount].name, TICKER_LEN, token))
+            printf("[UYARI] Hisse adi cok uzun, kisaltildi: %s\n", tickers[tickerCount].name);
         tickers[tickerCount].index = tickerCount;
         tickerCount++;
         token = strtok(NULL, ",");
@@ -458,7 +554,8 @@ int main()
         if (token == NULL)
             continue;
 
-        strcpy(data[rowCount].timestamp, token);
+        if (copyField(data[rowCount].timestamp, TIMESTAMP_LEN, trim(token)))
+            printf("[UYARI] Zaman damgasi cok uzun, kisaltildi: %s\n", data[rowCount].timestamp);
 
         int validRow = 1;
         for (int i = 0; i < tickerCount; i++)
@@ -489,6 +586,14 @@ int main()
         printf("Gecerli veri bulunamadi!\n");
         return 1;
     }
+
+    // Bir islem gunundeki bar sayisi: ilk gunle ayni tarihi (ilk 10 karakter,
+    // "YYYY-MM-DD") tasiyan satirlar. Volatiliteyi gunluge cevirmek icin kullanilir.
+    int firstDayBars = 0;
+    for (int i = 0; i < rowCount && strncmp(data[i].timestamp, data[0].timestamp, 10) == 0; i++)
+        firstDayBars++;
+    if (firstDayBars >= 2 && firstDayBars < rowCount)
+        g_barsPerDay = firstDayBars;
 
     // Hos geldin mesaji
     system("cls");
@@ -529,14 +634,10 @@ int main()
         printf("  [%d] %s\n", i + 1, tickers[i].name);
     }
 
-    setColor(14); // Sari
-    printf("\nAnaliz etmek istediginiz hisseyi secin: ");
-    setColor(7);
-    scanf("%d", &selectedTicker);
-
-    if (selectedTicker < 1 || selectedTicker > tickerCount)
+    selectedTicker = readTickerChoice(tickerCount);
+    if (selectedTicker < 1)
     {
-        printf("Gecersiz secim!\n");
+        printf("Gecerli bir secim yapilmadi, program kapatiliyor.\n");
         return 1;
     }
     selectedTicker--; // 0-indexed
@@ -554,7 +655,8 @@ int main()
     printf("[TIME] Her 10 saniye = 10 dakikalik gercek veri\n");
     printf("[INFO] Ilk 260 saniye (26 veri) bekleniyor, sonra analiz basliyor...\n");
     printf("[WARM] Ilk %d veri noktasi 'LOW CONFIDENCE' olarak isaretlenir\n", WARMUP_PERIOD);
-    printf("[RISK] Hesap bakiyesi: $%.2f | Risk/islem: $%.2f\n\n", BALANCE, BALANCE * RISK_PERCENT);
+    printf("[RISK] Hesap bakiyesi: $%.2f | Risk/islem: $%.2f | Maks. pozisyon: $%.2f\n", BALANCE, BALANCE * RISK_PERCENT, BALANCE * MAX_POSITION_PERCENT);
+    printf("[VOL]  Gunde %d bar | Volatilite esikleri (gunluk): dusuk < %%%.1f, yuksek > %%%.1f\n\n", g_barsPerDay, DAILY_LOW_VOLATILITY, DAILY_HIGH_VOLATILITY);
     Sleep(2000);
 
     // Gerçek zamanlı simülasyon
@@ -614,7 +716,7 @@ int main()
             setColor(7);
             printf("EMA(12): %.2f | EMA(26): %.2f\n", ema12, ema26);
             printf("RSI(14): %.2f | ATR(14): %.2f\n", rsi, atr);
-            printf("Volatilite: %.2f%% | Signal Score: %.2f\n", volatility, score);
+            printf("Volatilite: %.2f%% (bar) ~ %.2f%% (gunluk) | Signal Score: %.2f\n", volatility, toDailyVolatility(volatility), score);
 
             setColor(13); // Magenta
             printf("\n[BOT] TAVSIYE (SIMULASYON): ");
@@ -675,7 +777,22 @@ int main()
                 printf("Giris Fiyati: %.2f\n", entryPrice);
                 printf("Stop Loss: %.2f (Risk: %.2f%%)\n", stopLoss, riskPercent);
                 printf("Take Profit: %.2f (Hedef: %.2f%%)\n", takeProfit, targetPercent);
-                printf("Pozisyon Buyuklugu: %.2f lot\n", positionSize);
+
+                // Pozisyon degeri ve stop olursa gercek kayip
+                float positionValue = positionSize * entryPrice;
+                float riskPerShare = (direction == 1) ? entryPrice - stopLoss : stopLoss - entryPrice;
+                float actualRisk = positionSize * riskPerShare;
+                printf("Pozisyon Buyuklugu: %.2f adet hisse ($%.2f = bakiyenin %%%.0f)\n",
+                       positionSize, positionValue, positionValue / BALANCE * 100);
+                printf("Stop olursa kayip: $%.2f (bakiyenin %%%.2f)\n", actualRisk, actualRisk / BALANCE * 100);
+
+                // Bakiye sinirina takildiysa kullaniciyi bilgilendir
+                if (actualRisk < BALANCE * RISK_PERCENT * 0.99)
+                {
+                    setColor(14);
+                    printf("[!] Pozisyon bakiye ile sinirlandi (kaldirac yok); risk %%%.0f hedefinin altinda kaldi.\n", RISK_PERCENT * 100);
+                    setColor(7);
+                }
 
                 if (expectedProfit > 0)
                 {
