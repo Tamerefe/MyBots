@@ -140,10 +140,6 @@ async def ilyada(ctx):
 async def tamer(ctx):
     await ctx.send("Sahibim")
 
-@client.command()
-async def efe(ctx):
-    await ctx.send("Alman Asimülasyonuna Uğramış Bir Pezevenk")
-
 # 7. Oyun Komutu (Game Command)
 @client.command()
 async def oyun(ctx):
@@ -227,17 +223,22 @@ async def oyun(ctx):
         await ctx.send("Zaman aşımına uğradı! Oyun sonlandı.")
 
 # 8. Zar Atma Komutu (Dynamic Dice Roll Command)
+MAX_ZAR = 100  # Discord mesajlari en fazla 2000 karakter olabilir
+
 @client.command()
 async def zar(ctx, adet: int = 2):
     if adet <= 0:
         await ctx.send("En az bir zar atman gerekiyor!")
+        return
+    if adet > MAX_ZAR:
+        await ctx.send(f"Tek seferde en fazla {MAX_ZAR} zar atabilirsin!")
         return
     zar_sonuclari = [random.randint(1, 6) for _ in range(adet)]
     await ctx.send(f"{adet} zar attın: " + ", ".join(map(str, zar_sonuclari)))
 
 @client.command()
 async def kumar(ctx):
-    await ctx.send("Oynamanı önermiyorum özellikle yaşın 18'den küçükse :bangbang: ama benim kadar tatlı bir botun kurpiyer olması seni sevindirir değil mi? :slot_machine")
+    await ctx.send("Oynamanı önermiyorum özellikle yaşın 18'den küçükse :bangbang: ama benim kadar tatlı bir botun kurpiyer olması seni sevindirir değil mi? :slot_machine:")
     await ctx.send("Gerçek parayla oynamıyoruz, tamam mı? Kaybedersen bana kızma :point_right::point_left:.\nBJ) 21\nPO) Poker")
 
 client.run("YOUR_DISCORD_BOT_TOKEN")
