@@ -185,7 +185,11 @@ Tkinter ile geliştirilmiş masaüstü fal bakma uygulaması. Türkçe ve İngil
 #### Özellikler:
 - Modern GUI tasarımı
 - Çok dilli destek (Türkçe/İngilizce)
-- 46 farklı fal mesajı
+- 46 farklı fal mesajı; deste mantığıyla hepsi gösterilmeden aynı fal tekrar gelmez
+- "Kaderine bakıyorum…" bekleme efekti ve falın harf harf yazılması
+- Uygulama içinden Türkçe/İngilizce geçiş butonu
+- Falı tek tıkla panoya kopyalama
+- Klavye kısayolları: Enter / Boşluk ile fal bak, Esc ile çıkış
 - Arka plan görseli
 - Sistem diline göre otomatik dil seçimi
 
