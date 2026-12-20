@@ -1,0 +1,25 @@
+# Bagimliliklar
+node_modules/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Derleme ciktilari
+*.exe
+*.o
+*.obj
+
+# Gizli bilgiler (token vb.)
+.env
+.env.*
+!.env.example
+
+# Isletim sistemi / editor
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
