@@ -74,6 +74,7 @@ Ilyada, eğlenceli özellikler ve interaktif komutlar sunan bir Discord botudur.
   - Sayı Bilmece (0-20 arası)
   - Zar Atma (2 zar)
   - Yazı-Tura
+  - 21 (`t!kumar`)
 - **Sesli Komutlar:**
   - `t!katıl` - Sesli kanala katılma
   - `t!çık` - Sesli kanaldan ayrılma
@@ -85,8 +86,10 @@ Ilyada, eğlenceli özellikler ve interaktif komutlar sunan bir Discord botudur.
 
 ```bash
 cd DiscordBots/Ilyada
-pip install discord.py colorama python-dotenv
+pip install "discord.py[voice]" colorama python-dotenv
 ```
+
+`[voice]` eki, `t!katıl` komutunun ihtiyaç duyduğu ses paketlerini (PyNaCl vb.) de kurar.
 
 #### Yapılandırma
 
@@ -267,7 +270,6 @@ Sesli giriş ile çalışan interaktif sohbet botu. Mikrofon üzerinden konuşma
 - **Konuşma Tanıma:** Google Speech Recognition API
 - **Akıllı Yanıtlar:** Pattern matching ile intent tanıma
 - **Renkli Çıktı:** Terminal'de renkli mesajlar
-- **Konuşma Geçmişi:** Sohbet bağlamı takibi
 - **Takip Soruları:** %20 şansla takip sorusu sorma
 
 ### Kurulum
@@ -292,8 +294,10 @@ python brain.py
 
 ### Desteklenen Komutlar
 
+Konuşma tanıma İngilizce çalışır (`en-US`).
+
 - Selamlama: "hello", "hi", "hey"
-- Nasılsın: "how are you", "nasılsın"
+- Nasılsın: "how are you"
 - Teşekkür: "thank you", "thanks"
 - Veda: "bye", "goodbye"
 - Ve daha fazlası...

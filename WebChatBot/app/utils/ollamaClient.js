@@ -10,6 +10,10 @@ import { intentsData } from '../data/intents';
 const OLLAMA_API_URL = process.env.NEXT_PUBLIC_OLLAMA_URL || 'http://localhost:11434';
 const OLLAMA_MODEL = process.env.NEXT_PUBLIC_OLLAMA_MODEL || 'qwen2.5:3b-instruct';
 
+// Give up and use a fallback reply if OLLAMA does not answer in time
+// (long enough for a slow first load of the model)
+const OLLAMA_TIMEOUT_MS = 60000;
+
 // Maximum context pairs (user+assistant) to keep conversation clean
 // 2 pairs is enough for short chat context
 const MAX_CONTEXT_PAIRS = 2;
@@ -39,7 +43,8 @@ const OLLAMA_OPTIONS = {
 
 // Global meta patterns for post-processing (minimal, line-based removal)
 const META_PATTERNS = [
-  /^Ben (Sofia|bir bot|bir yapay zeka).*$/gmi,
+  // Only the introducing sentence, and not a denial ("Ben bir bot değilim ki")
+  /^Ben (Sofia|bir bot|bir yapay zeka)(?![^.!?\n]*değil)[^.!?\n]*[.!?]*/gmi,
   /^Kurallarım.*$/gmi,
   /^Ne yazmalıyım.*$/gmi,
   /^Size nasıl yardımcı olabilirim\??$/gmi,
@@ -51,7 +56,7 @@ function cleanLanguage(text) {
   return text
     .replace(/[\u4E00-\u9FFF\u3400-\u4DBF]/g, '') // CJK
     .replace(/[\u0600-\u06FF]/g, '')              // Arabic
-    .replace(/\s+/g, ' ')
+    .replace(/[^\S\n]+/g, ' ')                    // Keep line breaks: META_PATTERNS work line by line
     .trim();
 }
 
@@ -64,12 +69,13 @@ const NAME = String.raw`(\p{L}[\p{L}'’-]{1,29})`;
 // Keyword must start a word ("adım" inside "sadım" must not match)
 const WB = String.raw`(?<![\p{L}\p{N}])`;
 
-// Reliable phrasings: whatever follows is taken as the name
+// Reliable phrasings: the next word is the name unless it is a common word
+// ("benim adım ne?", "call me later")
 const STRONG_NAME_PATTERNS = [
   new RegExp(`${WB}benim\\s+ad[ıi]m\\s+${NAME}`, 'iu'),          // Benim adım Ayşe
   new RegExp(`(?:^|[.!?,]\\s*)ad[ıi]m\\s+${NAME}`, 'iu'),        // Adım Ali (cümle başında)
   new RegExp(`${WB}[iİ]sm[ıi]m\\s+${NAME}`, 'iu'),                // İsmim Can (JS "i" bayragi İ harfini i saymaz)
-  new RegExp(`${WB}bana\\s+${NAME}\\s+(?:de|diyebilirsin|diye\\s+seslen)`, 'iu'), // Bana Ece de
+  new RegExp(`${WB}bana\\s+${NAME}\\s+(?:de|diyebilirsin|diye\\s+seslen)(?!\\p{L})`, 'iu'), // Bana Ece de
   new RegExp(`${WB}my\\s+name(?:\\s+is|['’]s)\\s+${NAME}`, 'iu'), // My name is John
   new RegExp(`${WB}call\\s+me\\s+${NAME}`, 'iu'),                // Call me John
 ];
@@ -81,7 +87,7 @@ const WEAK_NAME_PATTERNS = [
   new RegExp(`${WB}i(?:['’]m|\\s+am)\\s+${NAME}`, 'iu'),          // I'm John
 ];
 
-// Common words that follow "ben" / "I'm" without being a name
+// Common words that follow these phrasings without being a name
 const NOT_A_NAME = new Set([
   // Turkish
   'de', 'da', 'ki', 'mi', 'mı', 'mu', 'mü', 'bu', 'şu', 'o', 'bir', 'çok', 'pek', 'hiç', 'hep', 'en',
@@ -90,21 +96,33 @@ const NOT_A_NAME = new Set([
   'burada', 'orada', 'evde', 'işte', 'okulda', 'seni', 'sana', 'senin', 'onu', 'ona', 'bunu',
   'buna', 'bunları', 'herkes', 'hiçbir', 'kendimi', 'kendim', 'aslında', 'galiba', 'sanırım',
   'öyle', 'böyle', 'tamam', 'evet', 'hayır', 'bence', 'sence',
+  'adım', 'ismim', 'kim', 'kimdi', 'neydi', 'hangi', 'var', 'yok', 'değil', 'önemli', 'gizli',
+  'söyle', 'söylemem', 'unuttum', 'göre', 'şey', 'yardım', 'karşı', 'doğru', 'türk', 'türküm',
   // English
   'a', 'an', 'the', 'so', 'very', 'really', 'not', 'just', 'also', 'still', 'here', 'there',
   'back', 'fine', 'ok', 'okay', 'good', 'great', 'bad', 'sad', 'happy', 'tired', 'sorry', 'glad',
   'sure', 'from', 'in', 'at', 'on', 'with', 'about', 'going', 'feeling', 'trying', 'doing',
   'gonna', 'kinda', 'pretty', 'too', 'always', 'never', 'alone', 'lonely', 'bored', 'angry',
   'scared', 'afraid', 'worried', 'excited', 'stressed', 'busy', 'done', 'home', 'new', 'only',
+  'what', 'who', 'when', 'if', 'later', 'now', 'again', 'maybe', 'please', 'tomorrow', 'soon',
+  'it', 'that', 'this', 'your', 'my', 'unknown', 'important', 'secret', 'hard',
+  'turkish', 'english', 'american', 'british', 'german', 'french',
 ]);
 
 // Turkish personal endings ("yorgun-um", "mutlu-yum", "iyi-yim", "üzgün-üz") and
 // English -ing/-ed/-ly words: typical for "ben X" / "I'm X" sentences that are not names
 const VERB_OR_STATE = /(?:y?[ıiuü]m|[ıiuü]z|ing|ed|ly)$/iu;
 
-function isPlausibleName(word, message) {
+function isCommonWord(word) {
+  return NOT_A_NAME.has(word.toLocaleLowerCase('tr-TR')) || NOT_A_NAME.has(word.toLowerCase());
+}
+
+function isPlausibleName(word, rest, language) {
   const lower = word.toLocaleLowerCase('tr-TR');
-  if (NOT_A_NAME.has(lower)) return false;
+  if (isCommonWord(word)) return false;
+
+  // Turkish case endings: "Türkiye'de", "İstanbul'dayım" are places, not names
+  if (language !== 'en' && /['’]/.test(word)) return false;
 
   // A word that carries an emotion ("üzgünüm", "Mutlu", "sad") is a feeling, not a name
   const emotion = detectEmotionFromMessage(word, intentsData.emotionModel);
@@ -114,10 +132,9 @@ function isPlausibleName(word, message) {
   const isCapitalized = word[0] !== word[0].toLocaleLowerCase('tr-TR');
   if (isCapitalized) return true;
 
-  // Lowercase: only in a short introduction ("ben ali", "merhaba ben ece"),
-  // and not when the word looks like a verb/state ("ben yorgunum")
-  const wordCount = message.trim().split(/\s+/).length;
-  return wordCount <= 4 && !VERB_OR_STATE.test(lower);
+  // Lowercase: only when nothing else follows in the sentence ("merhaba ben ece",
+  // but not "ben kahve seviyorum"), and not a verb/state ("ben yorgunum")
+  return /^\s*(?:$|[.,!?])/.test(rest) && !VERB_OR_STATE.test(lower);
 }
 
 function formatName(word, language) {
@@ -132,15 +149,17 @@ export function extractSlots(message, language = 'tr') {
 
   for (const pattern of STRONG_NAME_PATTERNS) {
     const match = text.match(pattern);
-    if (match) {
-      slots.name = formatName(match[1], language);
+    if (match && !isCommonWord(match[1])) {
+      // "Benim adım Ali'dir" -> "Ali" (but keep O'Brien in English)
+      const name = language === 'en' ? match[1] : match[1].split(/['’]/)[0];
+      slots.name = formatName(name, language);
       return slots;
     }
   }
 
   for (const pattern of WEAK_NAME_PATTERNS) {
     const match = text.match(pattern);
-    if (match && isPlausibleName(match[1], text)) {
+    if (match && isPlausibleName(match[1], text.slice(match.index + match[0].length), language)) {
       slots.name = formatName(match[1], language);
       return slots;
     }
@@ -432,6 +451,7 @@ export async function getOllamaResponse(userMessage, chatHistory, emotionState, 
         keep_alive: "10m", // Keep model for 10 minutes
         options: OLLAMA_OPTIONS
       }),
+      signal: AbortSignal.timeout(OLLAMA_TIMEOUT_MS),
     });
 
     if (!response.ok) {

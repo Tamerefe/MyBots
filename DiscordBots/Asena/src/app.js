@@ -15,7 +15,8 @@ const client = new Client({
     ]
 });
 
-// /math sonucunu hesaplar; 0.1 + 0.2 gibi islemlerde 0.30000000000000004 yerine 0.3 yazar
+// /math sonucunu hesaplar; 0.1 + 0.2 gibi islemlerde 0.30000000000000004 yerine 0.3 yazar.
+// Tam sayilar yuvarlanmaz, yoksa buyuk sayilarin son basamaklari bozulur.
 function calculate(num1, operator, num2) {
     let result;
     switch (operator) {
@@ -29,7 +30,8 @@ function calculate(num1, operator, num2) {
         default:
             return { error: 'Bilinmeyen islem.' };
     }
-    return { value: Number(result.toPrecision(12)) };
+    if (!Number.isFinite(result)) return { error: 'Sonuc cok buyuk.' };
+    return { value: Number.isInteger(result) ? result : Number(result.toPrecision(15)) };
 }
 
 client.once(Events.ClientReady, (c) => {

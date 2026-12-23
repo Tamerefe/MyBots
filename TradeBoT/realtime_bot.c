@@ -29,6 +29,7 @@
 #define DAILY_LOW_VOLATILITY 1.0
 #define DEFAULT_BARS_PER_DAY 39 // 6.5 saatlik seans / 10 dk (CSV'den okunamazsa)
 #define MAX_INPUT_ATTEMPTS 3
+#define CSV_FILE "fake_stocks_10tickers_10days_10min.csv"
 
 // Bir islem gunundeki bar sayisi; main() icinde CSV'deki zaman damgalarindan hesaplanir
 static int g_barsPerDay = DEFAULT_BARS_PER_DAY;
@@ -155,6 +156,10 @@ float calculateRSI(float prices[], int count, int period)
 
     float avgGain = gains / period;
     float avgLoss = losses / period;
+
+    // Fiyat hic degismediyse ne asiri alim ne asiri satim var: notr
+    if (avgGain == 0 && avgLoss == 0)
+        return 50.0;
 
     if (avgLoss == 0)
         return 100.0;
@@ -491,6 +496,28 @@ int readTickerChoice(int max)
     return -1;
 }
 
+// CSV'yi once programin (exe) bulundugu klasorde, yoksa calisma klasorunde arar;
+// boylece program hangi klasorden baslatilirsa baslatilsin veriyi bulur
+FILE *openDataFile(void)
+{
+    char path[MAX_PATH];
+    DWORD len = GetModuleFileNameA(NULL, path, sizeof(path));
+
+    if (len > 0 && len < sizeof(path))
+    {
+        char *slash = strrchr(path, '\\');
+        size_t dirLen = slash ? (size_t)(slash - path) + 1 : 0;
+        if (dirLen + sizeof(CSV_FILE) <= sizeof(path))
+        {
+            memcpy(path + dirLen, CSV_FILE, sizeof(CSV_FILE));
+            FILE *file = fopen(path, "r");
+            if (file != NULL)
+                return file;
+        }
+    }
+    return fopen(CSV_FILE, "r");
+}
+
 int main()
 {
     FILE *file;
@@ -502,10 +529,11 @@ int main()
     int selectedTicker;
 
     // CSV dosyasini ac
-    file = fopen("fake_stocks_10tickers_10days_10min.csv", "r");
+    file = openDataFile();
     if (file == NULL)
     {
-        printf("CSV dosyasi bulunamadi!\n");
+        printf("CSV dosyasi bulunamadi: %s\n", CSV_FILE);
+        printf("Dosya programla ayni klasorde olmali.\n");
         return 1;
     }
 

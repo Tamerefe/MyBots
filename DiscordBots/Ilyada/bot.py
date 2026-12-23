@@ -1,4 +1,4 @@
-import discord, random, asyncio, os, sys
+import discord, random, asyncio, os, sys, traceback
 from pathlib import Path
 from discord.ext import commands
 from colorama import Back, Fore, Style
@@ -14,6 +14,9 @@ async def on_command_error(ctx, error):
     elif isinstance(error, commands.MissingRequiredArgument):
         await ctx.send("Eksik bir argüman girdin. Komutu doğru kullanmak için `t!yardım` yazabilirsin.")
     else:
+        # Asıl hatayı konsola yaz, yoksa sorunun nedeni bulunamaz
+        print(f"t!{ctx.command} komutunda hata:", file=sys.stderr)
+        traceback.print_exception(type(error), error, error.__traceback__)
         await ctx.send("Bir hata oluştu, lütfen tekrar dene.")
 
 # 2. Gelişmiş Yardım Komutu (Custom Help Command)
@@ -23,6 +26,10 @@ async def yardım(ctx):
     embed.add_field(name="t!merhaba", value="Merhaba mesajı gönderir.", inline=False)
     embed.add_field(name="t!nasılsın", value="Botun nasıl olduğunu sorar.", inline=False)
     embed.add_field(name="t!seniseviyorum", value="Bota sevgi mesajı gönderir.", inline=False)
+    embed.add_field(name="t!kimsin", value="Bot kendini tanıtır.", inline=False)
+    embed.add_field(name="t!fal", value="Falına bakar.", inline=False)
+    embed.add_field(name="t!zar [adet]", value="Zar atar (varsayılan 2, en fazla 100).", inline=False)
+    embed.add_field(name="t!kumar", value="21 oynatır (gerçek para yok).", inline=False)
     embed.add_field(name="t!oyun", value="Bir oyun başlatır (örneğin, Taş-Kağıt-Makas).", inline=False)
     embed.add_field(name="t!bilgi [kullanıcı]", value="Belirtilen kullanıcının bilgilerini gösterir.", inline=False)
     embed.add_field(name="t!katıl", value="Sesli kanala katılır.", inline=False)
@@ -55,7 +62,7 @@ async def on_member_join(member):
     channel = get_welcome_channel(guild)
     if channel is None:
         return
-    await channel.send(f"Hoşgeldin {member.mention}! {guild.name} aramıza katıldı. Yeryüzünde ki Cennete Hoşgeldin Burası Kurtarılmış Bölge!. Şu anda sunucumuz {len(guild.members)} kişi!")
+    await channel.send(f"Hoşgeldin {member.mention}! {member.display_name} aramıza katıldı. Yeryüzünde ki Cennete Hoşgeldin Burası Kurtarılmış Bölge!. Şu anda sunucumuz {len(guild.members)} kişi!")
 
 @client.event
 async def on_member_remove(member):
@@ -261,10 +268,70 @@ async def zar(ctx, adet: int = 2):
     zar_sonuclari = [random.randint(1, 6) for _ in range(adet)]
     await ctx.send(f"{adet} zar attın: " + ", ".join(map(str, zar_sonuclari)))
 
+# 9. Kumar Komutu: 21 (Blackjack)
+CARDS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]
+
+def hand_value(hand):
+    total = sum(11 if c == "A" else 10 if c in ("J", "Q", "K") else int(c) for c in hand)
+    # 21'i aşan elde As'lar 11 yerine 1 sayılır
+    for _ in range(hand.count("A")):
+        if total > 21:
+            total -= 10
+    return total
+
+def show_hand(hand):
+    return f"{' '.join(hand)} ({hand_value(hand)})"
+
+async def play_blackjack(ctx, check):
+    deck = CARDS * 4
+    random.shuffle(deck)
+    player = [deck.pop(), deck.pop()]
+    dealer = [deck.pop(), deck.pop()]
+    await ctx.send(f"Senin elin: {show_hand(player)}\nBenim açık kartım: {dealer[0]}")
+
+    while hand_value(player) < 21:
+        await ctx.send("Kart çekmek için `çek`, durmak için `dur` yaz.")
+        hamle = (await client.wait_for("message", timeout=60.0, check=check)).content.strip().lower()
+        if hamle in ("çek", "cek"):
+            player.append(deck.pop())
+            await ctx.send(f"Senin elin: {show_hand(player)}")
+        elif hamle == "dur":
+            break
+
+    if hand_value(player) > 21:
+        await ctx.send("21'i geçtin, kaybettin!")
+        return
+
+    # Kasa 17'ye ulaşana kadar kart çeker
+    while hand_value(dealer) < 17:
+        dealer.append(deck.pop())
+    await ctx.send(f"Benim elim: {show_hand(dealer)}")
+
+    if hand_value(dealer) > 21 or hand_value(player) > hand_value(dealer):
+        await ctx.send("Kazandın!")
+    elif hand_value(player) == hand_value(dealer):
+        await ctx.send("Berabere!")
+    else:
+        await ctx.send("Kaybettin!")
+
 @client.command()
 async def kumar(ctx):
     await ctx.send("Oynamanı önermiyorum özellikle yaşın 18'den küçükse :bangbang: ama benim kadar tatlı bir botun kurpiyer olması seni sevindirir değil mi? :slot_machine:")
     await ctx.send("Gerçek parayla oynamıyoruz, tamam mı? Kaybedersen bana kızma :point_right::point_left:.\nBJ) 21\nPO) Poker")
+
+    def check(msg):
+        return msg.author == ctx.author and msg.channel == ctx.channel
+
+    try:
+        secim = (await client.wait_for("message", timeout=60.0, check=check)).content.strip().lower()
+        if secim in ("bj", "21"):
+            await play_blackjack(ctx, check)
+        elif secim in ("po", "poker"):
+            await ctx.send("Şu an üzerinde çalışıyoruz.")
+        else:
+            await ctx.send("Böyle bir oyunum yok. Tekrar denemek için `t!kumar` yazabilirsin.")
+    except asyncio.TimeoutError:
+        await ctx.send("Zaman aşımına uğradı! Oyun sonlandı.")
 
 # Token koda yazilmaz: TOKEN ortam degiskeninden ya da bot.py'nin yanindaki
 # .env dosyasindan okunur (.env .gitignore'da, depoya girmez).

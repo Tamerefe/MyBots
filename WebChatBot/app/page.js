@@ -12,6 +12,8 @@ import {
 } from './utils/emotionDetection';
 import { getOllamaResponse, getFallbackResponse, preloadOllamaModel, extractSlots } from './utils/ollamaClient';
 
+const MAX_MESSAGE_LENGTH = 120;
+
 const UI_TEXT = {
   tr: {
     open: 'Duygu detaylarını göster',
@@ -161,7 +163,6 @@ function EmotionDetailPanel({ state, detection, language, onClose }) {
 
 const App = () => {
   const [inputText, setInputText] = useState('');
-  const [timer, setTimer] = useState(120);
   const [isEmojiPanelVisible, setEmojiPanelVisible] = useState(false);
   const [chatHistory, setChatHistory] = useState([]);
   const [isEmojiPickerReady, setIsEmojiPickerReady] = useState(false);
@@ -176,6 +177,7 @@ const App = () => {
   });
   const emojiPickerRef = useRef(null);
   const chatPanelRef = useRef(null);
+  const chatSessionRef = useRef(0); // Changes with every language switch; replies of an older chat are dropped
 
 
   useEffect(() => {
@@ -214,7 +216,7 @@ const App = () => {
     const onEmojiClick = (event) => {
       const emoji = event?.detail?.unicode;
       if (!emoji) return;
-      setInputText((t) => t + emoji);
+      setInputText((t) => (t + emoji).length <= MAX_MESSAGE_LENGTH ? t + emoji : t);
     };
 
     el.addEventListener('emoji-click', onEmojiClick);
@@ -308,12 +310,12 @@ const App = () => {
 
   const handleInputChange = (event) => {
     setInputText(event.target.value);
-    setTimer(Math.max(0, 120 - event.target.value.length)); // Ensure timer doesn't go negative
   };
 
   const handleSubmit = async () => {
     if (inputText.trim() && !isTyping) {
       const userMessage = inputText.trim();
+      const chatSession = chatSessionRef.current;
 
       // Add user message immediately
       setChatHistory(prev => [
@@ -327,6 +329,9 @@ const App = () => {
 
       // Get bot response
       const botMessage = await getBotResponse(userMessage, language);
+
+      // The language was switched while waiting: this reply belongs to the old chat
+      if (chatSession !== chatSessionRef.current) return;
 
       // Add bot message
       setChatHistory(prev => [
@@ -358,6 +363,10 @@ const App = () => {
   const handleLanguageToggle = () => {
     // Toggle between Turkish and English
     setLanguage(prev => prev === 'tr' ? 'en' : 'tr');
+
+    // Drop a reply that is still on its way
+    chatSessionRef.current += 1;
+    setIsTyping(false);
 
     // Clear chat history when switching languages (clean slate for new character)
     setChatHistory([]);
@@ -484,14 +493,14 @@ const App = () => {
                 id="input-text"
                 className="text-input pl-2"
                 type="text"
-                maxLength="120"
+                maxLength={MAX_MESSAGE_LENGTH}
                 value={inputText}
                 onChange={handleInputChange}
                 onKeyPress={handleKeyPress}
                 placeholder="Mesajınızı yazın..."
               />
               <button onClick={handleMicrophoneClick} id="clicktButton" className="text-button">🎙️</button>
-              <span id="timerGlock" className="glockTimer">{timer}</span>
+              <span id="timerGlock" className="glockTimer">{MAX_MESSAGE_LENGTH - inputText.length}</span>
               <div className="panel-touch"></div>
             </div>
           </div>

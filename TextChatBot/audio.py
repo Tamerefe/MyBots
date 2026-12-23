@@ -6,6 +6,21 @@ MAX_RECORD_SECONDS = 60   # SPACE'e basilmazsa kayit en fazla bu kadar surer
 MIN_RECORD_SECONDS = 0.5  # Bundan kisa kayitlar tanimaya gonderilmez
 
 
+def wait_for_enter():
+    """Bu pencerede ENTER'a basilmasini bekler.
+
+    keyboard.wait() butun sistemi dinliyordu: baska bir programda ENTER'a
+    basmak da mikrofonu aciyordu. input() yalnizca bu terminali okur.
+    """
+    try:
+        import msvcrt
+        while msvcrt.kbhit():  # Kayit sirasinda basilan SPACE vb. tuslari at
+            msvcrt.getwch()
+    except ImportError:
+        pass  # Windows disinda gerekmez
+    input("Press ENTER to start speaking...")
+
+
 def record_until_space():
     """ENTER'dan sonra mikrofonu SPACE'e basilana kadar kaydeder.
 
@@ -32,8 +47,7 @@ def speech_to_text():
     recognizer = sr.Recognizer()
 
     while True:
-        print("Press ENTER to start speaking...")
-        keyboard.wait("enter")  # Wait for the Enter key to be pressed
+        wait_for_enter()
 
         audio, seconds = record_until_space()
         if seconds < MIN_RECORD_SECONDS:

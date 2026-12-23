@@ -4,9 +4,7 @@ import random
 R_EATING = "I don't like eating anything because I'm a bot obviously!"
 R_ADVICE = "If I were you, I would go to the internet and type exactly what you wrote there!"
 R_HOW_ARE_YOU = "I'm doing fine, thanks for asking!"
-
-# Stores the conversation context (previous user input)
-conversation_history = []
+R_AGE = "I'm a bot, I don't have an age!"
 
 def unknown():
     response = ["Could you please re-phrase that? ",
@@ -52,11 +50,13 @@ def checkMsg(message):
     # Responses -------------------------------------------------------------------------------------------------------
     response('Hello!', ['hello', 'hi', 'hey', 'sup', 'heyo'], single_response=True)
     response('See you!', ['bye', 'goodbye'], single_response=True)
-    response('I\'m doing fine, and you?', ['how', 'are', 'you', 'doing'], required_words=['how'])
+    response('I\'m doing fine, and you?', ['how', 'are', 'you', 'doing'], required_words=['how', 'are', 'you'])
     response('You\'re welcome!', ['thank', 'thanks'], single_response=True)
     response('Thank you!', ['i', 'love', 'code', 'palace'], required_words=['code', 'palace'])
 
     # Longer responses
+    response(R_HOW_ARE_YOU, ['how', 'is', 'it', 'going'], required_words=['how', 'going'])
+    response(R_AGE, ['how', 'old', 'are', 'you'], required_words=['how', 'old', 'you'])
     response(R_ADVICE, ['give', 'advice'], required_words=['advice'])
     response(R_EATING, ['what', 'you', 'eat'], required_words=['you', 'eat'])
 
@@ -68,12 +68,7 @@ def checkMsg(message):
 
 def responseGet(user_input):
     split_message = re.split(r'\s+|[,;?!.-]\s*', user_input.lower())
-    response = checkMsg(split_message)
-    
-    # Save the latest user input into conversation history
-    conversation_history.append(user_input.lower())
-
-    return response
+    return checkMsg(split_message)
 
 def ask_follow_up():
     follow_up_questions = [
